@@ -47,6 +47,7 @@ def successive_halving(
     temperatura: float = 0.0,
     semilla: int = 0,
     tope_n: bool = True,
+    regla: int | None = None,
 ) -> Resultado:
     """Reduce candidatos a la mitad con muestras anidadas y desempate lexicográfico.
 
@@ -54,6 +55,9 @@ def successive_halving(
     La precisión devuelta corresponde a la muestra de la última ronda.
     """
     _validar_entrada(catalogo, ids_instancias, temperatura)
+    if regla not in (None, 1, 2, 3):
+        raise ValueError("Regla no válida.")
+
     if n0 < 1:
         raise ValueError("n0 debe ser positivo.")
     cantidad = prod(catalogo.k)
@@ -68,34 +72,137 @@ def successive_halving(
     candidatos = list(product(*(range(k) for k in catalogo.k)))
     historial: list[dict[str, int]] = []
     operaciones = 0
-    ronda = 0
 
-    while True:
-        n_r = n0 * 2**ronda
-        if tope_n:
-            n_r = min(n_r, len(mezcla))
-        muestra = mezcla[:n_r]
-        consultas_antes = oraculo.consultas
-        puntuados = []
-        for indices in candidatos:
-            precision = oraculo.evaluar((indices, temperatura), muestra)
-            operaciones += 1
-            puntuados.append((indices, precision))
-        puntuados.sort(key=lambda elemento: (-elemento[1], elemento[0]))
-        seleccionados = max(1, (len(candidatos) + 1) // 2)
-        historial.append({
-            "r": ronda,
-            "sobrevivientes": len(candidatos),
-            "seleccionados": seleccionados,
-            "n_r": n_r,
-            "consultas_nuevas": oraculo.consultas - consultas_antes,
-            "consultas_sin_cache": len(candidatos) * n_r,
-        })
-        if seleccionados == 1:
-            mejor_indices, mejor_precision = puntuados[0]
-            break
-        candidatos = [indices for indices, _ in puntuados[:seleccionados]]
-        ronda += 1
+
+    def evaluar(indices, muestra):
+        nonlocal operaciones
+        operaciones += 1
+        return oraculo.evaluar(
+            (indices, temperatura), muestra
+        )
+
+    def eliminar(lista):
+        ronda = 0
+
+        while True:
+            n_r = n0 * 2**ronda
+
+            if tope_n:
+                n_r = min(n_r, len(mezcla))
+
+            muestra = mezcla[:n_r]
+            consultas_antes = oraculo.consultas
+
+            puntuados = [
+                (indices, evaluar(indices, muestra))
+                for indices in lista
+            ]
+
+            puntuados.sort(
+                key=lambda x: (-x[1], x[0])
+            )
+
+            seleccionados = max(
+                1, (len(lista) + 1) // 2
+            )
+
+            historial.append({
+                "r": ronda,
+                "sobrevivientes": len(lista),
+                "seleccionados": seleccionados,
+                "n_r": len(muestra),
+                "consultas_nuevas":
+                    oraculo.consultas - consultas_antes,
+                "consultas_sin_cache":
+                    len(lista) * len(muestra),
+            })
+
+            if seleccionados == 1:
+                return puntuados[:2]
+
+            lista = [
+                indices
+                for indices, _ in puntuados[:seleccionados]
+            ]
+
+            ronda += 1
+
+    def comparar_completo(lista):
+        puntuados = [
+            (indices, evaluar(indices, ids_instancias))
+            for indices in lista
+        ]
+
+        return min(
+            puntuados,
+            key=lambda x: (-x[1], x[0])
+        )
+
+    # Regla 3: dividir las configuraciones
+
+    if regla == 3:
+        mitad = (len(candidatos) + 1) // 2
+
+        grupos = [
+            candidatos[:mitad],
+            candidatos[mitad:]
+        ]
+
+        ganadores = [
+            eliminar(g)[0][0]
+            for g in grupos if g
+        ]
+
+        mejor_indices, mejor_precision = (
+            comparar_completo(ganadores)
+        )
+
+    else:
+        finalistas = eliminar(candidatos)
+
+        mejor_indices, mejor_precision = finalistas[0]
+
+        # Regla 2: comparar los dos finalistas
+
+        if regla == 2:
+            mejor_indices, mejor_precision = (
+                comparar_completo([
+                    indices
+                    for indices, _ in finalistas
+                ])
+            )
+
+        # Regla 1: mejorar la configuración ganadora
+
+        elif regla == 1:
+            mejor_precision = evaluar(
+                mejor_indices, ids_instancias
+            )
+
+            while True:
+                anterior = mejor_indices
+
+                for categoria, k in enumerate(catalogo.k):
+
+                    for indice in range(k):
+
+                        if indice == anterior[categoria]:
+                            continue
+
+                        candidato = list(anterior)
+                        candidato[categoria] = indice
+                        candidato = tuple(candidato)
+
+                        precision = evaluar(
+                            candidato, ids_instancias
+                        )
+
+                        if precision > mejor_precision:
+                            mejor_indices = candidato
+                            mejor_precision = precision
+
+                if mejor_indices == anterior:
+                    break
 
     return Resultado(
         (mejor_indices, temperatura), mejor_precision,
