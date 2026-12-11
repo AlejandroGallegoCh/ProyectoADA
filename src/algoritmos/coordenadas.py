@@ -29,6 +29,7 @@ def descenso_coordenadas(
     max_pasadas: int = 50,
     temperatura: float = 0.0,
     semilla: int = 0,
+    regla: int | None = None,
 ) -> Resultado:
     """Optimiza cada coordenada con una muestra fija y cambios estrictos.
 
@@ -36,6 +37,8 @@ def descenso_coordenadas(
     evitando una evaluación redundante antes de comenzar las pasadas.
     """
     _validar_entrada(catalogo, ids_instancias, temperatura)
+    if regla not in (None, 1, 2, 3):
+        raise ValueError("Regla no válida.")
     if n0 is not None and not 1 <= n0 <= len(ids_instancias):
         raise ValueError("n0 debe estar entre 1 y el número de instancias.")
     if max_pasadas < 1:
@@ -59,6 +62,159 @@ def descenso_coordenadas(
         muestra = list(ids_instancias)
     else:
         muestra = [ids_instancias[int(i)] for i in rng.permutation(len(ids_instancias))[:n0]]
+
+    if regla is not None:
+
+        operaciones = 0
+        historial = []
+        base = tuple(actual)
+
+        def evaluar(config):
+            nonlocal operaciones
+
+            operaciones += 1
+
+            return oraculo.evaluar(
+                (config, temperatura),
+                ids_instancias
+            )
+
+        def vecinos(config, categoria):
+
+            for indice in range(catalogo.k[categoria]):
+
+                candidato = list(config)
+                candidato[categoria] = indice
+
+                yield tuple(candidato)
+
+        def buscar(categorias, mejora_extra=False):
+
+            config = base
+            precision = evaluar(config)
+
+            for pasada in range(1, max_pasadas + 1):
+
+                anterior = config
+
+                for categoria in categorias:
+
+                    for candidato in vecinos(config, categoria):
+
+                        valor = evaluar(candidato)
+
+                        if valor > precision:
+                            config = candidato
+                            precision = valor
+
+                if mejora_extra:
+
+                    origen = config
+
+                    for categoria in range(len(catalogo.k)):
+
+                        for candidato in vecinos(origen, categoria):
+
+                            valor = evaluar(candidato)
+
+                            if valor > precision:
+                                config = candidato
+                                precision = valor
+
+                historial.append({
+                    "pasada": pasada,
+                    "configuracion": (config, temperatura),
+                    "precision": precision
+                })
+
+                if config == anterior:
+                    break
+
+            return config, precision
+
+        categorias = list(range(len(catalogo.k)))
+
+        # Regla 1 mejoramiento después de la pasada
+
+        if regla == 1:
+
+            config, precision = buscar(
+                categorias,
+                mejora_extra=True
+            )
+
+        # Regla 2 seguir los dos mejores caminos
+
+        elif regla == 2:
+
+            caminos = [base]
+
+            for pasada in range(1, max_pasadas + 1):
+
+                anteriores = caminos.copy()
+
+                for categoria in categorias:
+
+                    candidatos = {
+                        c
+                        for camino in caminos
+                        for c in vecinos(camino, categoria)
+                    }
+
+                    puntuados = [
+                        (c, evaluar(c))
+                        for c in candidatos
+                    ]
+
+                    puntuados.sort(
+                        key=lambda x: (-x[1], x[0])
+                    )
+
+                    caminos = [
+                        c for c, _ in puntuados[:2]
+                    ]
+
+                config, precision = puntuados[0]
+
+                historial.append({
+                    "pasada": pasada,
+                    "configuracion": (config, temperatura),
+                    "precision": precision,
+                    "caminos": caminos.copy()
+                })
+
+                if caminos == anteriores:
+                    break
+
+        # Regla 3 dividir las categorías
+
+        else:
+
+            mitad = (len(categorias) + 1) // 2
+
+            a = buscar(categorias[:mitad])
+            b = buscar(categorias[mitad:])
+
+            config, precision = max(
+                (a, b),
+                key=lambda x: x[1]
+            )
+
+        return Resultado(
+            (config, temperatura),
+            precision,
+            oraculo.consultas - consultas_iniciales,
+            [],
+            [],
+            operaciones,
+            perf_counter() - inicio,
+            {
+                "regla": regla,
+                "pasadas": len(historial),
+                "historial": historial
+            },
+        )    
+
 
     inicio_pasada = perf_counter()
     precision = -1.0
